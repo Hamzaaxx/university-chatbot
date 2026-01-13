@@ -222,6 +222,86 @@ async def chat(request: ChatRequest):
     }
 
 
+@app.get("/chats/{user_id}", tags=["Chats"])
+def get_user_chats(user_id: int):
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute(
+            """
+            SELECT id_c, chat, created_at
+            FROM chats
+            WHERE user_id = %s
+            ORDER BY created_at DESC
+        """,
+            (user_id,),
+        )
+        chats = cur.fetchall()
+
+        cur.close()
+        conn.close()
+
+        return {"chats": chats}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
+
+@app.get("/messages/{chat_id}", tags=["Chats"])
+def get_chat_messages(chat_id: int):
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute(
+            """
+            SELECT message, is_assistant, created_at
+            FROM messages
+            WHERE chat_id = %s
+            ORDER BY created_at ASC
+        """,
+            (chat_id,),
+        )
+        messages = cur.fetchall()
+
+        cur.close()
+        conn.close()
+
+        return {"messages": messages}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
+
+@app.get("/user/{user_id}", tags=["Auth"])
+def get_user_info(user_id: int):
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute(
+            "SELECT id, email, first_name, last_name FROM users WHERE id=%s", (user_id,)
+        )
+        user = cur.fetchone()
+
+        cur.close()
+        conn.close()
+
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+
+        return {
+            "id": user["id"],
+            "email": user["email"],
+            "first_name": user["first_name"],
+            "last_name": user["last_name"],
+        }
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
+
 # ======================================================
 # ✅ HISTORY (MYSQL)
 # ======================================================
