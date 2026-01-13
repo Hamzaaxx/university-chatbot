@@ -1,0 +1,72 @@
+{
+  "etablissement": {
+    "nom_officiel": "École Normale Supérieure de l’Enseignement Technique – Mohammedia",
+    "abreviation": "ENSET Mohammedia",
+    "type": "Établissement public d’enseignement supérieur",
+    "adresse": "Boulevard Hassan II, BP 159 Mohammedia, Maroc",
+    "telephone": ["(212) 5 23 32 22 20", "(212) 5 23 32 35 30"],
+    "fax": "(212) 5 23 32 25 46",
+    "email_admission": "eseg@enset-media.ac.ma"
+  },
+
+  "formations": {
+    "formation_initiale": {
+      "cycle_ingenieur": [
+        "GIL – Génie Industriel et Logistique",
+        "GMSI – Génie Mécanique des Systèmes Industriels",
+        "GECSI – Génie Electrique et Contrôle des Systèmes Industriels",
+        "GEER – Génie Electrique et Energies Renouvelables",
+        "GLSID – Génie du Logiciel et des Systèmes Informatiques Distribués",
+        "II-BDCC – Ingénierie Informatique : Big Data et Cloud Computing",
+        "II-CCN – Ingénierie Informatique : Cybersécurité et Confiance Numérique"
+      ],
+      "licence_education": [
+        "SES-SEG – Enseignement Secondaire en Sciences Économiques et Gestion"
+      ],
+      "masters": [
+        "MRMI – Mécanique, Robotique et Matériaux Innovants",
+        "ICMD – Ingénierie Commerciale et Marketing Digital",
+        "SDIA – Systèmes Distribués et Intelligence Artificielle",
+        "TNPEIC – Transformation Numérique des Processus Éducatifs et Ingénierie des Compétences"
+      ]
+    },
+
+    "formation_continue": {
+      "licence_universite": [
+        "GRH – Gestion des Ressources Humaines",
+        "IDF – Ingénierie et Digitalisation de Formations",
+        "CVM – Commerce, Vente et Marketing",
+        "GFC – Gestion Financière et Comptable",
+        "ACSRI – Administration et Cybersécurité des Systèmes et Réseaux Informatiques",
+        "DWM – Développement Web et Mobile",
+        "GE – Génie Electrique",
+        "GEAI – Génie Electrique et Automatisme Industriel",
+        "GEM – Génie Electrique et Mécatronique",
+        "GSE – Génie des Systèmes Electriques",
+        "SEI – Système Embarqué Industriel",
+        "GMASI – Génie Mécanique des Systèmes Industriels",
+        "GMMI – Génie Mécanique et Maintenance Industriielle",
+        "IAA – Ingénierie Automobile",
+        "II – Ingénierie Industrielle",
+        "MESI – Management Energétique des Systèmes Industriels"
+      ],
+      "master_universite": [
+        "CGIF – Contrôle de Gestion et Ingénierie Financière",
+        "II-BDCC – Ingénierie Informatique, Big Data et Cloud Computing",
+        "SDIA – Science des Données et Intelligence Artificielle",
+        "GIL – Génie Industriel et Logistique"
+      ]
+    }
+  },
+
+  "admission": {
+    "cycle_ingenieur": "Accessible après classes préparatoires validées ou concours national.",
+    "precandidature": "Les pré-candidatures en ligne ouvrent généralement jusqu’à fin août.",
+    "documents_licence": [
+      "Photo d’identité récente",
+      "Carte Nationale d’Identité (recto & verso)",
+      "CV (PDF)",
+      "Relevés de notes S1 et S2"
+    ]
+  }
+}

@@ -6,6 +6,7 @@ import PyPDF2
 import requests
 from config import LLM_MODEL, OLLAMA_URL
 from db import get_connection
+from enset_context import load_enset_context
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from schemas import (
@@ -41,11 +42,7 @@ app.add_middleware(
 # ======================================================
 # ✅ ENSET DEFAULT CONTEXT
 # ======================================================
-ENSET_CONTEXT = """
-ENSET Mohammedia (École Normale Supérieure de l'Enseignement Technique) est une école au Maroc.
-Elle propose plusieurs formations: Génie Informatique, Génie Électrique, Génie Mécanique, etc.
-Admission via concours, licence, DUT, etc.
-"""
+ENSET_CONTEXT = """.."""
 
 # ======================================================
 # ✅ PDF STORAGE IN MEMORY (NO DB)
@@ -176,7 +173,7 @@ async def chat(request: ChatRequest):
     if pdf_context:
         context = f"CONTENU DU PDF UPLOADÉ:\n\n{pdf_context}"
     else:
-        context = ENSET_CONTEXT
+        context = load_enset_context()
 
     # Ask Ollama
     answer = ask_ollama(request.question, context)
