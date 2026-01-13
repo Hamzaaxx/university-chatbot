@@ -1,458 +1,349 @@
-from fastapi import FastAPI, HTTPException, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
+import io
 from datetime import datetime
 from typing import Optional
-import sys
-import os
+
+import PyPDF2
 import requests
-import io
-from pypdf import PdfReader
-
-# Add backend to path
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-
-from schemas import QuestionRequest, ChatResponse, HealthResponse, ChatHistoryResponse
-from config import MONGO_URI, DB_NAME, OLLAMA_URL, LLM_MODEL
-from pymongo import MongoClient
-
-# ======================================================
-# 🚀 FastAPI APP
-# ======================================================
-app = FastAPI(
-    title="ENSET Chatbot API",
-    description="Ollama-powered chatbot for ENSET Mohammedia with PDF support",
-    version="1.0.0"
+from config import LLM_MODEL, OLLAMA_URL
+from db import get_connection
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from schemas import (
+    ChatHistoryResponse,
+    ChatRequest,
+    ChatResponse,
+    HealthResponse,
+    LoginRequest,
+    RegisterRequest,
+    UploadPDFResponse,
 )
 
+# ======================================================
+# ✅ FASTAPI APP
+# ======================================================
+app = FastAPI(
+    title="ENSET Assistant API",
+    description="API for ENSET Assistant (Ollama + PDF + MySQL login/chat history)",
+    version="2.0",
+)
+
+# ======================================================
+# ✅ CORS
+# ======================================================
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["*"],  # for local use
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # ======================================================
-# 🔌 DATABASE CONNECTION
-# ======================================================
-try:
-    client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
-    db = client[DB_NAME]
-    enset_collection = db["enset_data"]
-    chat_history_collection = db["chat_history"]
-    pdf_content_collection = db["pdf_content"]
-    client.server_info()
-    print("✅ MongoDB connected successfully")
-except Exception as e:
-    print(f"⚠️ MongoDB connection failed: {e}")
-    print("⚠️ App will work without chat history saving")
-    db = None
-    chat_history_collection = None
-    pdf_content_collection = None
-
-# ======================================================
-# 📚 IN-MEMORY PDF STORAGE (if no MongoDB)
-# ======================================================
-pdf_storage = {
-    "content": None,
-    "filename": None,
-    "uploaded_at": None
-}
-
-# ======================================================
-# 📚 ENSET KNOWLEDGE BASE
+# ✅ ENSET DEFAULT CONTEXT
 # ======================================================
 ENSET_CONTEXT = """
-ENSET MOHAMMEDIA - BASE DE CONNAISSANCES
-
-ÉTABLISSEMENT:
-- Nom: École Normale Supérieure de l'Enseignement Technique (ENSET Mohammedia)
-- Type: Établissement public d'enseignement supérieur
-- Adresse: Boulevard Hassan II, BP 159 Mohammedia, Maroc
-- Téléphones: (212) 5 23 32 22 20 / (212) 5 23 32 35 30
-- Fax: (212) 5 23 32 25 46
-- Email: eseg@enset-media.ac.ma
-- Site web: www.enset-media.ac.ma
-
-FORMATIONS INITIALES:
-
-Cycle Ingénieur:
-1. GIL – Génie Industriel et Logistique
-2. GMSI – Génie Mécanique des Systèmes Industriels
-3. GECSI – Génie Électrique et Contrôle des Systèmes Industriels
-4. GEER – Génie Électrique et Énergies Renouvelables
-5. GLSID – Génie du Logiciel et des Systèmes Informatiques Distribués
-6. II-BDCC – Ingénierie Informatique: Big Data et Cloud Computing
-7. II-CCN – Ingénierie Informatique: Cybersécurité et Confiance Numérique
-
-Licence d'Éducation:
-- SES-SEG – Enseignement Secondaire en Sciences Économiques et Gestion
-
-Masters:
-1. MRMI – Mécanique, Robotique et Matériaux Innovants
-2. ICMD – Ingénierie Commerciale et Marketing Digital
-3. SDIA – Systèmes Distribués et Intelligence Artificielle
-4. TNPEIC – Transformation Numérique des Processus Éducatifs et Ingénierie des Compétences
-
-FORMATIONS CONTINUES:
-
-Licences Professionnelles:
-- Gestion: GRH, CVM, GFC, IDF
-- Informatique: ACSRI, DWM
-- Génie Électrique: GE, GEAI, GEM, GSE, SEI
-- Génie Mécanique: GMASI, GMMI, IAA, II, MESI
-
-Masters Professionnels:
-1. CGIF – Contrôle de Gestion et Ingénierie Financière
-2. II-BDCC – Ingénierie Informatique, Big Data et Cloud Computing
-3. SDIA – Science des Données et Intelligence Artificielle
-4. GIL – Génie Industriel et Logistique
-
-ADMISSION:
-- Cycle Ingénieur: Accessible après classes préparatoires ou concours national
-- Pré-candidature: Ouvre généralement jusqu'à fin août
-- Documents: Photo, CIN, CV, Relevés de notes S1 et S2
-- Contact admission: eseg@enset-media.ac.ma
+ENSET Mohammedia (École Normale Supérieure de l'Enseignement Technique) est une école au Maroc.
+Elle propose plusieurs formations: Génie Informatique, Génie Électrique, Génie Mécanique, etc.
+Admission via concours, licence, DUT, etc.
 """
 
 # ======================================================
-# 📄 PDF FUNCTIONS
+# ✅ PDF STORAGE IN MEMORY (NO DB)
 # ======================================================
-def extract_text_from_pdf(pdf_file) -> str:
-    """Extract text from PDF file"""
+pdf_store = {}  # {user_id: {"filename": str, "content": str}}
+
+
+# ======================================================
+# ✅ OLLAMA HELPERS
+# ======================================================
+def check_ollama_status() -> bool:
     try:
-        reader = PdfReader(pdf_file)
-        text = ""
-        for page in reader.pages:
-            text += page.extract_text() or ""
-        return text
-    except Exception as e:
-        return f"Erreur lors de l'extraction du PDF: {str(e)}"
-
-def get_pdf_context(user_id: str) -> Optional[str]:
-    """Get PDF context for user"""
-    # Try MongoDB first
-    if pdf_content_collection is not None:
-        try:
-            doc = pdf_content_collection.find_one({"user_id": user_id})
-            if doc:
-                return doc.get("content")
-        except:
-            pass
-    
-    # Fallback to in-memory storage
-    if pdf_storage["content"]:
-        return pdf_storage["content"]
-    
-    return None
-
-def save_pdf_context(user_id: str, content: str, filename: str):
-    """Save PDF context"""
-    timestamp = datetime.now().isoformat()
-    
-    # Try MongoDB first
-    if pdf_content_collection is not None:
-        try:
-            pdf_content_collection.update_one(
-                {"user_id": user_id},
-                {
-                    "$set": {
-                        "content": content,
-                        "filename": filename,
-                        "uploaded_at": timestamp
-                    }
-                },
-                upsert=True
-            )
-            return True
-        except:
-            pass
-    
-    # Fallback to in-memory
-    pdf_storage["content"] = content
-    pdf_storage["filename"] = filename
-    pdf_storage["uploaded_at"] = timestamp
-    return True
-
-def clear_pdf_context(user_id: str):
-    """Clear PDF context"""
-    # Try MongoDB first
-    if pdf_content_collection is not None:
-        try:
-            pdf_content_collection.delete_one({"user_id": user_id})
-        except:
-            pass
-    
-    # Clear in-memory
-    pdf_storage["content"] = None
-    pdf_storage["filename"] = None
-    pdf_storage["uploaded_at"] = None
-
-# ======================================================
-# 🤖 OLLAMA INTEGRATION
-# ======================================================
-def check_ollama_status():
-    """Check if Ollama is running"""
-    try:
-        response = requests.get(f"{OLLAMA_URL.replace('/api/generate', '/api/tags')}", timeout=2)
-        return response.status_code == 200
+        r = requests.get(OLLAMA_URL, timeout=3)
+        return r.status_code in [200, 404]
     except:
         return False
 
+
 def ask_ollama(question: str, context: str) -> str:
-    """Send question to Ollama and get response"""
-    
-    if not check_ollama_status():
-        return """❌ **Ollama n'est pas démarré!**
-
-Pour utiliser ce chatbot:
-1. Ouvrez un nouveau terminal
-2. Exécutez: `ollama serve`
-3. Rechargez cette page"""
-
-    prompt = f"""Tu es l'assistant officiel de l'ENSET Mohammedia.
-
-CONTEXTE:
-{context}
-
-INSTRUCTIONS:
-- Réponds UNIQUEMENT en utilisant les informations du contexte ci-dessus
-- Si l'information n'est pas dans le contexte, dis que tu ne sais pas
-- Sois précis, clair et professionnel
-- Réponds en français
-- Structure ta réponse avec des points si approprié
-
-QUESTION: {question}
-
-RÉPONSE:"""
-
-    payload = {
-        "model": LLM_MODEL,
-        "prompt": prompt,
-        "temperature": 0.7,
-        "num_predict": 512,
-        "stream": False
-    }
-
     try:
-        response = requests.post(OLLAMA_URL, json=payload, timeout=120)
-        response.raise_for_status()
-        
-        data = response.json()
-        
-        if "response" in data and data["response"].strip():
-            return data["response"].strip()
-        else:
-            return "⚠️ Le modèle n'a pas pu générer de réponse. Veuillez reformuler votre question."
-            
-    except requests.exceptions.Timeout:
-        return "❌ Délai d'attente dépassé. Le modèle prend trop de temps à répondre."
-    except requests.exceptions.RequestException as e:
-        return f"❌ Erreur de connexion à Ollama: {str(e)}"
+        payload = {
+            "model": LLM_MODEL,
+            "prompt": f"CONTEXTE:\n{context}\n\nQUESTION:\n{question}\n\nRÉPONSE:",
+            "stream": False,
+        }
+        response = requests.post(
+            f"{OLLAMA_URL}/api/generate", json=payload, timeout=400
+        )
+
+        if response.status_code == 200:
+            data = response.json()
+            return data.get("response", "No response from model")
+        return f"Ollama error: {response.status_code}"
     except Exception as e:
-        return f"❌ Erreur inattendue: {str(e)}"
+        return f"Ollama connection error: {str(e)}"
+
+
+def get_pdf_context(user_id: int) -> Optional[str]:
+    pdf_data = pdf_store.get(str(user_id))
+    if pdf_data:
+        return pdf_data.get("content")
+    return None
+
 
 # ======================================================
-# 🔌 API ENDPOINTS
+# ✅ AUTH (SIMPLE LOGIN)
 # ======================================================
-@app.get("/", tags=["Root"])
-async def root():
-    """Root endpoint"""
-    return {
-        "message": "ENSET Mohammedia Chatbot API with Ollama & PDF Support",
-        "version": "1.0.0",
-        "model": LLM_MODEL,
-        "docs": "/docs",
-        "health": "/health"
-    }
+@app.post("/auth/register", tags=["Auth"])
+def register(data: RegisterRequest):
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
 
+        # Check email exists
+        cur.execute("SELECT id FROM users WHERE email=%s", (data.email,))
+        if cur.fetchone():
+            cur.close()
+            conn.close()
+            return {"success": False, "message": "Email already exists"}
+
+        cur.execute(
+            "INSERT INTO users (email, password, first_name, last_name) VALUES (%s,%s,%s,%s)",
+            (data.email, data.password, data.first_name, data.last_name),
+        )
+        conn.commit()
+        user_id = cur.lastrowid
+
+        cur.close()
+        conn.close()
+
+        return {"success": True, "user_id": user_id}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
+
+@app.post("/auth/login", tags=["Auth"])
+def login(data: LoginRequest):
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute("SELECT id, password FROM users WHERE email=%s", (data.email,))
+        user = cur.fetchone()
+
+        cur.close()
+        conn.close()
+
+        if not user:
+            return {"success": False, "message": "User not found"}
+
+        if user["password"] != data.password:
+            return {"success": False, "message": "Wrong password"}
+
+        return {"success": True, "user_id": user["id"]}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
+
+# ======================================================
+# ✅ HEALTH
+# ======================================================
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 async def health_check():
-    """Check API health status"""
-    mongodb_status = "connected" if db is not None else "disconnected"
     ollama_status = "running" if check_ollama_status() else "not running"
-    
+
     return {
         "status": "healthy",
-        "mongodb_status": mongodb_status,
+        "mongodb_status": "disabled",
         "ollama_status": ollama_status,
         "model": LLM_MODEL,
-        "timestamp": datetime.now().isoformat()
+        "timestamp": datetime.now().isoformat(),
     }
 
+
+# ======================================================
+# ✅ CHAT (SAVE INTO MYSQL)
+# ======================================================
 @app.post("/chat", response_model=ChatResponse, tags=["Chat"])
-async def chat(request: QuestionRequest):
-    """Main chat endpoint - answers from ENSET data or uploaded PDF"""
+async def chat(request: ChatRequest):
     if not request.question or not request.question.strip():
         raise HTTPException(status_code=400, detail="Question cannot be empty")
-    
-    # Check if user has uploaded PDF
+
+    # PDF Context if uploaded
     pdf_context = get_pdf_context(request.user_id)
-    
+
     if pdf_context:
-        # Use PDF context
         context = f"CONTENU DU PDF UPLOADÉ:\n\n{pdf_context}"
     else:
-        # Use default ENSET context
         context = ENSET_CONTEXT
-    
-    # Get answer from Ollama
+
+    # Ask Ollama
     answer = ask_ollama(request.question, context)
-    
-    # Generate timestamp
     timestamp = datetime.now().isoformat()
-    
-    # Save to chat history
-    if chat_history_collection is not None:
-        try:
-            chat_history_collection.insert_one({
-                "user_id": request.user_id,
-                "question": request.question,
-                "answer": answer,
-                "timestamp": timestamp,
-                "model": LLM_MODEL,
-                "used_pdf": bool(pdf_context)
-            })
-        except Exception as e:
-            print(f"⚠️ Failed to save chat history: {e}")
-    
+
+    # Save in MySQL
+    chat_id = request.chat_id
+
+    try:
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        # create chat session if no chat_id
+        if not chat_id:
+            cur.execute(
+                "INSERT INTO chats (chat, user_id) VALUES (%s, %s)",
+                ("New Chat", request.user_id),
+            )
+            conn.commit()
+            chat_id = cur.lastrowid
+
+        # user message
+        cur.execute(
+            "INSERT INTO messages (message, is_assistant, user_id, chat_id) VALUES (%s,%s,%s,%s)",
+            (request.question, False, request.user_id, chat_id),
+        )
+
+        # assistant message
+        cur.execute(
+            "INSERT INTO messages (message, is_assistant, user_id, chat_id) VALUES (%s,%s,%s,%s)",
+            (answer, True, None, chat_id),
+        )
+
+        conn.commit()
+        cur.close()
+        conn.close()
+
+    except Exception as e:
+        print(f"⚠️ MySQL saving error: {e}")
+
     return {
         "answer": answer,
         "timestamp": timestamp,
-        "model": LLM_MODEL
+        "model": LLM_MODEL,
+        "chat_id": chat_id,
     }
 
-@app.post("/upload/pdf", tags=["PDF"])
-async def upload_pdf(file: UploadFile = File(...), user_id: str = "anonymous"):
-    """Upload and process PDF file"""
-    
-    if not file.filename.endswith('.pdf'):
-        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
-    
+
+# ======================================================
+# ✅ HISTORY (MYSQL)
+# ======================================================
+@app.get(
+    "/history/{user_id}", response_model=ChatHistoryResponse, tags=["Chat History"]
+)
+async def get_chat_history(user_id: int, limit: int = 50):
     try:
-        # Read PDF content
-        content = await file.read()
-        pdf_file = io.BytesIO(content)
-        
-        # Extract text
-        text = extract_text_from_pdf(pdf_file)
-        
-        if not text or len(text.strip()) < 50:
-            raise HTTPException(status_code=400, detail="PDF appears to be empty or unreadable")
-        
-        # Save PDF content
-        save_pdf_context(user_id, text, file.filename)
-        
-        return {
-            "status": "success",
-            "message": "PDF uploaded successfully",
-            "filename": file.filename,
-            "characters": len(text),
-            "preview": text[:200] + "..."
-        }
-    
-    except HTTPException:
-        raise
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute(
+            """
+            SELECT m.message, m.is_assistant, m.created_at
+            FROM messages m
+            JOIN chats c ON m.chat_id = c.id_c
+            WHERE c.user_id = %s
+            ORDER BY m.created_at DESC
+            LIMIT %s
+        """,
+            (user_id, limit),
+        )
+
+        rows = cur.fetchall()
+        cur.close()
+        conn.close()
+
+        # Convert into pairs (question, answer)
+        history = []
+        temp_question = None
+
+        for row in reversed(rows):
+            if row["is_assistant"] == 0:
+                temp_question = row["message"]
+            else:
+                if temp_question:
+                    history.append(
+                        {
+                            "user_id": str(user_id),
+                            "question": temp_question,
+                            "answer": row["message"],
+                            "timestamp": row["created_at"].isoformat(),
+                            "model": LLM_MODEL,
+                        }
+                    )
+                    temp_question = None
+
+        return {"history": history, "count": len(history)}
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing PDF: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
 
-@app.delete("/upload/pdf/{user_id}", tags=["PDF"])
-async def delete_pdf(user_id: str):
-    """Delete uploaded PDF for user"""
-    clear_pdf_context(user_id)
-    return {
-        "status": "success",
-        "message": "PDF deleted successfully"
-    }
-
-@app.get("/upload/pdf/{user_id}/status", tags=["PDF"])
-async def get_pdf_status(user_id: str):
-    """Check if user has uploaded PDF"""
-    pdf_context = get_pdf_context(user_id)
-    
-    if pdf_context:
-        filename = pdf_storage.get("filename", "unknown.pdf")
-        uploaded_at = pdf_storage.get("uploaded_at", "unknown")
-        
-        return {
-            "has_pdf": True,
-            "filename": filename,
-            "uploaded_at": uploaded_at,
-            "characters": len(pdf_context)
-        }
-    else:
-        return {
-            "has_pdf": False
-        }
-
-@app.get("/enset/info", tags=["ENSET Info"])
-async def get_enset_info():
-    """Get general information about ENSET"""
-    return {
-        "etablissement": "ENSET Mohammedia",
-        "nom_complet": "École Normale Supérieure de l'Enseignement Technique",
-        "type": "Établissement public d'enseignement supérieur",
-        "adresse": "Boulevard Hassan II, BP 159 Mohammedia, Maroc",
-        "telephone": ["(212) 5 23 32 22 20", "(212) 5 23 32 35 30"],
-        "fax": "(212) 5 23 32 25 46",
-        "email": "eseg@enset-media.ac.ma",
-        "site_web": "www.enset-media.ac.ma"
-    }
-
-@app.get("/history/{user_id}", response_model=ChatHistoryResponse, tags=["Chat History"])
-async def get_chat_history(user_id: str, limit: int = 20):
-    """Get chat history for a specific user"""
-    if chat_history_collection is None:
-        raise HTTPException(status_code=503, detail="Database not available")
-    
-    try:
-        history = list(chat_history_collection.find(
-            {"user_id": user_id},
-            {"_id": 0}
-        ).sort("timestamp", -1).limit(limit))
-        
-        return {
-            "history": history,
-            "count": len(history)
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching history: {str(e)}")
 
 @app.delete("/history/{user_id}", tags=["Chat History"])
-async def clear_chat_history(user_id: str):
-    """Clear all chat history for a specific user"""
-    if chat_history_collection is None:
-        raise HTTPException(status_code=503, detail="Database not available")
-    
+async def clear_chat_history(user_id: int):
     try:
-        result = chat_history_collection.delete_many({"user_id": user_id})
-        
-        return {
-            "status": "success",
-            "message": f"Deleted {result.deleted_count} messages",
-            "deleted_count": result.deleted_count
-        }
+        conn = get_connection()
+        cur = conn.cursor(dictionary=True)
+
+        cur.execute(
+            """
+            DELETE m FROM messages m
+            JOIN chats c ON m.chat_id = c.id_c
+            WHERE c.user_id = %s
+        """,
+            (user_id,),
+        )
+
+        cur.execute("DELETE FROM chats WHERE user_id = %s", (user_id,))
+        conn.commit()
+
+        cur.close()
+        conn.close()
+
+        return {"status": "success", "message": "History deleted"}
+
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error clearing history: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"MySQL error: {e}")
+
 
 # ======================================================
-# 🚀 RUN SERVER
+# ✅ PDF UPLOAD
 # ======================================================
-if __name__ == "__main__":
-    import uvicorn
-    from config import API_HOST, API_PORT
-    
-    print("=" * 60)
-    print("🚀 Starting ENSET Chatbot API Server with Ollama + PDF")
-    print("=" * 60)
-    print(f"📡 Server: http://{API_HOST}:{API_PORT}")
-    print(f"📚 API Docs: http://{API_HOST}:{API_PORT}/docs")
-    print(f"🔧 Health Check: http://{API_HOST}:{API_PORT}/health")
-    print(f"🤖 Model: {LLM_MODEL}")
-    print(f"📄 PDF Support: Enabled")
-    print("=" * 60)
-    print("\n⚠️  IMPORTANT: Make sure Ollama is running!")
-    print("   Run in another terminal: ollama serve")
-    print("=" * 60)
-    
-    uvicorn.run(app, host=API_HOST, port=API_PORT)
+@app.post("/upload/pdf", response_model=UploadPDFResponse, tags=["PDF"])
+async def upload_pdf(file: UploadFile = File(...), user_id: int = 0):
+    if not file.filename.endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only PDF files allowed")
+
+    try:
+        content = await file.read()
+
+        reader = PyPDF2.PdfReader(io.BytesIO(content))
+        extracted = ""
+
+        for page in reader.pages:
+            extracted += page.extract_text() + "\n"
+
+        pdf_store[str(user_id)] = {
+            "filename": file.filename,
+            "content": extracted[:15000],  # limit
+        }
+
+        return {"message": "PDF uploaded and processed", "filename": file.filename}
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"PDF processing error: {e}")
+
+
+@app.get("/upload/pdf/{user_id}/status", tags=["PDF"])
+async def pdf_status(user_id: int):
+    data = pdf_store.get(str(user_id))
+    if data:
+        return {"has_pdf": True, "filename": data["filename"]}
+    return {"has_pdf": False}
+
+
+@app.delete("/upload/pdf/{user_id}", tags=["PDF"])
+async def delete_pdf(user_id: int):
+    if str(user_id) in pdf_store:
+        del pdf_store[str(user_id)]
+        return {"status": "success", "message": "PDF deleted"}
+    return {"status": "not found", "message": "No PDF found"}
